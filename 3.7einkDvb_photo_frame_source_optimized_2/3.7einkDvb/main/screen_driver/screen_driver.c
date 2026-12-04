@@ -1,3 +1,10 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This driver now includes a MonoFast transition engine and JD7601 waveform
+ * tables adapted from FrameFilm (Copyright (c) 2026 kiritro).
+ * See LICENSES/FrameFilm-GPL-3.0.txt and panel_monofast_lut.h.
+ */
 #include "screen_driver.h"
 
 #include <stdbool.h>
