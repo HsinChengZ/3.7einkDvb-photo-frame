@@ -6,6 +6,8 @@
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "esp_attr.h"
+#include "esp_heap_caps.h"
+#include "panel_monofast_lut.h"
 #include "esp_check.h"
 #include "esp_log.h"
 #include "esp_random.h"
@@ -22,6 +24,17 @@ static const char *TAG = "screen";
 #define EINK_CHUNK_BYTES      2048
 #define EINK_BUSY_TIMEOUT_MS  EPD037_BUSY_TIMEOUT_MS
 
+/* FrameFilm's EPD037A02 MonoFast data layout is 720 pixels x 480 rows.
+ * The existing UI stream is emitted in the matching transposed order:
+ * SCREEN_WIDTH (480) rows, each containing SCREEN_HEIGHT (720) pixels. */
+#define MONO_ROW_BYTES          (SCREEN_HEIGHT / 8)
+#define MONO_OUTPUT_ROW_BYTES   (SCREEN_HEIGHT / 2)
+#define MONO_BATCH_ROWS         4
+#define MONO_INPUT_BATCH_BYTES  (MONO_ROW_BYTES * MONO_BATCH_ROWS)
+#define MONO_OUTPUT_BATCH_BYTES (MONO_OUTPUT_ROW_BYTES * MONO_BATCH_ROWS)
+#define MONO_CODE_BIT_WHITE     1
+#define MONO_CODE_INIT_BYTE     0x00
+
 /* 固定 DMA 暂存区；HTTP 缓冲无需占用 DMA 堆。由屏幕锁保护。 */
 static DMA_ATTR uint8_t s_spi_tx[EINK_CHUNK_BYTES];
 
@@ -32,6 +45,9 @@ typedef struct {
 } screen_ctx_t;
 
 static screen_ctx_t s_ctx;
+static uint8_t *s_mono_prev;
+static bool s_mono_active;
+static DMA_ATTR uint8_t s_mono_batch[MONO_OUTPUT_BATCH_BYTES];
 static uint32_t s_display_generation = 1;
 uint32_t screen_driver_generation(void)
 {
@@ -263,6 +279,159 @@ static esp_err_t finish_panel_operation(esp_err_t operation_err)
     return operation_err;
 }
 
+
+/*
+ * MonoFast transition engine adapted from FrameFilm's JD7601 implementation.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (c) 2026 kiritro.
+ */
+static esp_err_t panel_spectra_wave(const uint8_t *lut)
+{
+    const uint8_t prefix[2] = { 0x0F, 0xA9 };
+    ESP_RETURN_ON_ERROR(write_cmd(0x00), TAG, "MonoFast LUT prefix");
+    ESP_RETURN_ON_ERROR(write_data(prefix, sizeof(prefix)), TAG, "MonoFast LUT prefix data");
+    ESP_RETURN_ON_ERROR(write_cmd(0x20), TAG, "MonoFast LUT write");
+    return write_data(lut, 799);
+}
+
+static esp_err_t panel_mono_init(void)
+{
+    ESP_RETURN_ON_ERROR(hw_reset(), TAG, "MonoFast reset");
+    ESP_RETURN_ON_ERROR(write_cmd(0xE9), TAG, "MonoFast E9");
+    ESP_RETURN_ON_ERROR(write_data_byte(0x01), TAG, "MonoFast E9 data");
+    ESP_RETURN_ON_ERROR(wait_busy(), TAG, "MonoFast E9 busy");
+    for (size_t i = 1; i < sizeof(k_epd037_init) / sizeof(k_epd037_init[0]); ++i) {
+        ESP_RETURN_ON_ERROR(write_cmd(k_epd037_init[i].command), TAG, "MonoFast panel init command");
+        ESP_RETURN_ON_ERROR(write_data_byte(k_epd037_init[i].value), TAG, "MonoFast panel init data");
+    }
+    return ESP_OK;
+}
+
+static esp_err_t mono_prev_ensure(void)
+{
+    if (s_mono_prev) return ESP_OK;
+    s_mono_prev = heap_caps_malloc(SCREEN_MONO_FRAME_BYTES, MALLOC_CAP_SPIRAM);
+    if (!s_mono_prev) {
+        s_mono_prev = heap_caps_malloc(SCREEN_MONO_FRAME_BYTES,
+                                       MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+    if (!s_mono_prev) {
+        ESP_LOGE(TAG, "MonoFast previous-frame buffer allocation failed (%u bytes)",
+                 (unsigned)SCREEN_MONO_FRAME_BYTES);
+        return ESP_ERR_NO_MEM;
+    }
+    memset(s_mono_prev, MONO_CODE_INIT_BYTE, SCREEN_MONO_FRAME_BYTES);
+    ESP_LOGI(TAG, "MonoFast previous-frame buffer allocated: %u bytes",
+             (unsigned)SCREEN_MONO_FRAME_BYTES);
+    return ESP_OK;
+}
+
+static uint8_t mono_reverse_bits(uint8_t x)
+{
+    x = (uint8_t)((x >> 4) | (x << 4));
+    x = (uint8_t)(((x >> 2) & 0x33) | ((x << 2) & 0xCC));
+    return (uint8_t)(((x >> 1) & 0x55) | ((x << 1) & 0xAA));
+}
+
+static uint8_t mono_code_byte(uint8_t bitmap_byte)
+{
+    uint8_t value = mono_reverse_bits(bitmap_byte);
+#if MONO_CODE_BIT_WHITE
+    value = (uint8_t)~value;
+#endif
+    return value;
+}
+
+static esp_err_t mono_read_exact(screen_frame_read_cb_t read_cb, void *context,
+                                 uint8_t *dst, size_t length)
+{
+    size_t done = 0;
+    while (done < length) {
+        size_t received = 0;
+        ESP_RETURN_ON_ERROR(read_cb(context, dst + done, length - done, &received),
+                            TAG, "MonoFast stream read");
+        if (received == 0 || received > length - done) return ESP_ERR_INVALID_SIZE;
+        done += received;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t mono_write_stream(screen_frame_read_cb_t read_cb, void *context)
+{
+    uint8_t input[MONO_INPUT_BATCH_BYTES];
+    ESP_RETURN_ON_ERROR(write_cmd(0x10), TAG, "MonoFast DTM");
+    ESP_RETURN_ON_ERROR(wait_busy(), TAG, "MonoFast DTM busy");
+
+    for (int row = 0; row < SCREEN_WIDTH; row += MONO_BATCH_ROWS) {
+        ESP_RETURN_ON_ERROR(mono_read_exact(read_cb, context, input, sizeof(input)),
+                            TAG, "MonoFast source batch");
+        for (int batch_row = 0; batch_row < MONO_BATCH_ROWS; ++batch_row) {
+            const uint8_t *src = input + batch_row * MONO_ROW_BYTES;
+            uint8_t *prev = s_mono_prev + (row + batch_row) * MONO_ROW_BYTES;
+            uint8_t *out = s_mono_batch + batch_row * MONO_OUTPUT_ROW_BYTES;
+            for (int x = 0; x < MONO_ROW_BYTES; ++x) {
+                uint8_t old = prev[x];
+                uint8_t next = mono_code_byte(src[x]);
+                prev[x] = next;
+                for (int j = 0; j < 4; ++j) {
+                    out[x * 4 + j] = (uint8_t)(((old << 5) & 0x20) |
+                                               ((next << 4) & 0x10) |
+                                               (old & 0x02) |
+                                               ((next >> 1) & 0x01));
+                    old >>= 2;
+                    next >>= 2;
+                }
+            }
+        }
+        ESP_RETURN_ON_ERROR(write_data(s_mono_batch, sizeof(s_mono_batch)),
+                            TAG, "MonoFast DTM batch");
+    }
+    return ESP_OK;
+}
+
+static esp_err_t mono_prepare_from_color(void)
+{
+    ESP_RETURN_ON_ERROR(panel_mono_init(), TAG, "MonoFast panel init");
+    ESP_RETURN_ON_ERROR(panel_spectra_wave(k_monofast_full_clear), TAG, "MonoFast full-clear LUT");
+    ESP_RETURN_ON_ERROR(write_cmd(0x10), TAG, "MonoFast full-clear DTM");
+    ESP_RETURN_ON_ERROR(wait_busy(), TAG, "MonoFast full-clear DTM busy");
+    ESP_RETURN_ON_ERROR(write_solid(0x00, SCREEN_FRAME_BYTES), TAG, "MonoFast full-clear data");
+    ESP_RETURN_ON_ERROR(panel_refresh(), TAG, "MonoFast full-clear refresh");
+    memset(s_mono_prev, MONO_CODE_INIT_BYTE, SCREEN_MONO_FRAME_BYTES);
+    s_mono_active = true;
+    return ESP_OK;
+}
+
+esp_err_t screen_driver_show_mono_stream(screen_frame_read_cb_t read_cb, void *context)
+{
+    if (!s_ctx.inited) return ESP_ERR_INVALID_STATE;
+    if (!read_cb) return ESP_ERR_INVALID_ARG;
+
+    xSemaphoreTake(s_ctx.lock, portMAX_DELAY);
+    board_spi_lock();
+
+    esp_err_t err = mono_prev_ensure();
+    if (err == ESP_OK && !s_mono_active) err = mono_prepare_from_color();
+    if (err == ESP_OK) err = panel_spectra_wave(k_monofast_wave);
+    if (err == ESP_OK) err = mono_write_stream(read_cb, context);
+    if (err == ESP_OK) err = panel_refresh();
+
+    if (err != ESP_OK) {
+        s_mono_active = false;
+        const esp_err_t recovery_err = recover_panel();
+        ESP_LOGW(TAG, "MonoFast failed=%s recovery=%s",
+                 esp_err_to_name(err), esp_err_to_name(recovery_err));
+    } else {
+        s_mono_active = true;
+        ESP_LOGI(TAG, "MonoFast frame refreshed (%u-byte 1bpp source)",
+                 (unsigned)SCREEN_MONO_FRAME_BYTES);
+    }
+
+    board_spi_unlock();
+    xSemaphoreGive(s_ctx.lock);
+    return err;
+}
+
 static uint8_t color_byte(screen_color_t color)
 {
     return (uint8_t)((color << 4) | color);
@@ -346,6 +515,7 @@ static esp_err_t fill_screen(screen_color_t color, screen_upload_report_t *repor
     board_spi_lock();
 
     const TickType_t started = xTaskGetTickCount();
+    s_mono_active = false;
     esp_err_t err = panel_six_color_init();
     if (err == ESP_OK) err = write_cmd(0x10);
     if (err == ESP_OK) err = wait_busy();
@@ -395,6 +565,7 @@ esp_err_t screen_driver_show_frame(const uint8_t *frame, size_t len)
 
     xSemaphoreTake(s_ctx.lock, portMAX_DELAY);
     board_spi_lock();
+    s_mono_active = false;
 
     esp_err_t err = panel_six_color_init();
     if (err == ESP_OK) err = write_cmd(0x10);
@@ -456,6 +627,7 @@ static esp_err_t show_otp_stream(const uint8_t *head, size_t head_len,
     if (!read_cb || head_len > SCREEN_FRAME_BYTES || (head_len && !head)) return ESP_ERR_INVALID_ARG;
     xSemaphoreTake(s_ctx.lock, portMAX_DELAY);
     board_spi_lock();
+    s_mono_active = false;
     esp_err_t err = panel_six_color_init();
     if (err == ESP_OK) err = write_cmd(0x10);
     if (err == ESP_OK) err = wait_busy();
@@ -519,6 +691,7 @@ esp_err_t screen_driver_upload(uint32_t expected_generation,
         return ESP_ERR_INVALID_STATE;
     }
     board_spi_lock();
+    s_mono_active = false;
     const TickType_t started = xTaskGetTickCount();
     esp_err_t err = panel_six_color_init();
     if (err == ESP_OK) err = progress(context, SCREEN_UPLOAD_RECEIVING);
@@ -544,6 +717,7 @@ esp_err_t screen_driver_deep_sleep(void)
 
     xSemaphoreTake(s_ctx.lock, portMAX_DELAY);
     board_spi_lock();
+    s_mono_active = false;
     esp_err_t err = write_cmd(0x07);
     if (err == ESP_OK) {
         err = write_data_byte(0xA5);

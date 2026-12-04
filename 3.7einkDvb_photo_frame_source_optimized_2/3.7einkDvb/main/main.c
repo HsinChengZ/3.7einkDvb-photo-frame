@@ -253,13 +253,15 @@ static void menu_single_click(void)
     if (s_menu.state == MENU_LIST) {
         /* Browsing is intentionally display-silent: only update the RAM index. */
         if (s_menu.count) s_menu.selected = (s_menu.selected + 1U) % s_menu.count;
-        ESP_LOGI(TAG, "image menu selection: %u/%u (no refresh)",
+        ESP_LOGI(TAG, "image menu selection: %u/%u (MonoFast redraw)",
                  (unsigned)(s_menu.selected + 1U), (unsigned)s_menu.count);
+        menu_draw();
     } else if (s_menu.state == MENU_CONFIRM) {
         /* Confirmation choice toggles in RAM; the screen stays static. */
         s_menu.confirm_yes = !s_menu.confirm_yes;
-        ESP_LOGI(TAG, "image menu confirm choice: %s (no refresh)",
+        ESP_LOGI(TAG, "image menu confirm choice: %s (MonoFast redraw)",
                  s_menu.confirm_yes ? "yes" : "cancel");
+        menu_draw();
     }
 }
 
@@ -268,8 +270,9 @@ static void menu_long_press(void)
     if (s_menu.state == MENU_LIST && s_menu.count) {
         /* Long-press browsing is also display-silent. */
         s_menu.selected = (s_menu.selected + s_menu.count - 1U) % s_menu.count;
-        ESP_LOGI(TAG, "image menu selection: %u/%u (no refresh)",
+        ESP_LOGI(TAG, "image menu selection: %u/%u (MonoFast redraw)",
                  (unsigned)(s_menu.selected + 1U), (unsigned)s_menu.count);
+        menu_draw();
     }
 }
 

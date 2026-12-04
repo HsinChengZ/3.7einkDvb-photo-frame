@@ -50,3 +50,14 @@ idf.py -p COMx flash monitor
 - 确认页单击只在 RAM 中切换“确认/取消”，不刷新屏幕；默认选中“确认”。
 - 确认页底部提示“默认确认，单击切换，双击执行”。执行确认后仍使用原六色照片刷新流程。
 - 因确认页不动态显示“确认/取消”的当前状态，请根据单击次数判断：进入确认页默认为确认，单击一次变为取消，再单击一次回到确认。
+
+
+## Experimental MonoFast menu path (branch: experimental-monofast-gpl3)
+
+- Image-library menu pages use the experimental 1bpp MonoFast waveform path; ordinary photo uploads and display continue using the original six-color OTP path.
+- Menu selection and confirmation changes redraw the triangle marker through MonoFast. The marker reflects the selected list item and confirm/cancel choice.
+- The controller still receives a full 172800-byte RAM plane. This is not hardware window/partial-address refresh; unchanged pixels are encoded as HOLD transitions so the waveform can suppress unnecessary pigment movement.
+- The first transition from six-color/native mode performs a full-clear waveform before establishing the mono previous-frame baseline. Later menu redraws use differential transitions.
+- The 43,200-byte previous mono frame is allocated lazily, preferring PSRAM and falling back to internal 8-bit RAM. If neither allocation succeeds, MonoFast fails safely and the panel recovery path runs.
+- Waveform LUTs and differential encoding are adapted from FrameFilm's EPD037A02/JD7601 driver. These files are GPL-3.0-or-later; see `LICENSES/FrameFilm-GPL-3.0.txt`. This experimental branch is not merged into `main`.
+- This branch has not yet been compiled with ESP-IDF 5.5 or validated on the physical panel. The first mono clear, polarity, refresh timing, and subsequent photo restoration require hardware testing before production use.
