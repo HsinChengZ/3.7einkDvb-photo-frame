@@ -345,6 +345,12 @@
   async function deleteImage(slot) {
     return request('/api/images?slot=' + encodeURIComponent(slot), { method: 'DELETE' }, 15000);
   }
+  async function renameImage(slot, name) {
+    return request('/api/images/rename', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slot, name }),
+    }, 15000);
+  }
   async function selectImage(slot, onPhase = () => {}) {
     onPhase('正在读取图片并刷新屏幕…');
     const accepted = await request('/api/images/select', {
@@ -378,5 +384,5 @@
   return Object.freeze({ WIDTH, HEIGHT, FRAME_BYTES, FORMAT, COLORS,
     setPanelRotation, quantize, quantizeAsync, checksum, makeFrame,
     previewIds, composeRegion, verifyBaseline, sendFrame, saveImage,
-    listImages, deleteImage, selectImage, clearScreen });
+    listImages, deleteImage, renameImage, selectImage, clearScreen });
 });
