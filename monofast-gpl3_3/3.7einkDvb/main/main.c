@@ -302,7 +302,9 @@ static void menu_double_click(void)
                 if (err != ESP_OK) ESP_LOGE(TAG, "selected photo display failed: %s", esp_err_to_name(err));
             }
         } else {
-            menu_close_restore();
+            /* Cancel returns to the library list and keeps the current selection. */
+            s_menu.state = MENU_LIST;
+            menu_draw();
         }
     }
 }
