@@ -129,6 +129,25 @@ size_t image_store_count(void)
     return count;
 }
 
+static void image_name_key(unsigned slot, char key[8])
+{
+    (void)snprintf(key, 8, "name%u", slot);
+}
+
+static esp_err_t nvs_erase_image_name(unsigned slot)
+{
+    char key[8];
+    image_name_key(slot, key);
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open(STORE_NVS_NS, NVS_READWRITE, &nvs);
+    if (err != ESP_OK) return err;
+    err = nvs_erase_key(nvs, key);
+    if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+    if (err == ESP_OK) err = nvs_commit(nvs);
+    nvs_close(nvs);
+    return err;
+}
+
 esp_err_t image_store_get_info(unsigned slot, image_store_info_t *info)
 {
     if (!info || !valid_slot(slot) || !s_lock) return ESP_ERR_INVALID_ARG;
@@ -142,6 +161,17 @@ esp_err_t image_store_get_info(unsigned slot, image_store_info_t *info)
         info->checksum = header.checksum;
         memcpy(info->name, header.name, sizeof(info->name));
         info->name[IMAGE_STORE_NAME_MAX] = '\0';
+        char key[8];
+        image_name_key(slot, key);
+        nvs_handle_t nvs;
+        if (nvs_open(STORE_NVS_NS, NVS_READONLY, &nvs) == ESP_OK) {
+            size_t name_size = sizeof(info->name);
+            if (nvs_get_str(nvs, key, info->name, &name_size) != ESP_OK) {
+                memcpy(info->name, header.name, sizeof(info->name));
+                info->name[IMAGE_STORE_NAME_MAX] = '\0';
+            }
+            nvs_close(nvs);
+        }
     }
     xSemaphoreGive(s_lock);
     return err;
@@ -189,10 +219,16 @@ esp_err_t image_store_begin(image_store_writer_t *writer, const char *name)
         return ESP_ERR_NO_MEM; /* Full: require explicit delete, never silently overwrite. */
     }
 
+    /* A reused slot must not inherit an old display-name override. */
+    esp_err_t err = nvs_erase_image_name((unsigned)target);
+    if (err != ESP_OK) {
+        xSemaphoreGive(s_lock);
+        return err;
+    }
     /* Mark the writer busy before erasing: the PMIC task must not power down
      * while the 44-sector slot erase is in progress. */
     __atomic_store_n(&s_writer_active, true, __ATOMIC_RELEASE);
-    esp_err_t err = esp_partition_erase_range(s_partition, slot_offset((unsigned)target), STORE_SLOT_BYTES);
+    err = esp_partition_erase_range(s_partition, slot_offset((unsigned)target), STORE_SLOT_BYTES);
     if (err != ESP_OK) {
         __atomic_store_n(&s_writer_active, false, __ATOMIC_RELEASE);
         xSemaphoreGive(s_lock);
@@ -288,9 +324,38 @@ esp_err_t image_store_delete(unsigned slot)
         __atomic_store_n(&s_writer_active, false, __ATOMIC_RELEASE);
     }
     xSemaphoreGive(s_lock);
+    if (err == ESP_OK) {
+        esp_err_t name_err = nvs_erase_image_name(slot);
+        if (name_err != ESP_OK) err = name_err;
+    }
     if (err == ESP_OK && image_store_get_selected() == (int)slot) {
         (void)nvs_write_selected(-1);
     }
+    return err;
+}
+
+esp_err_t image_store_rename(unsigned slot, const char *name)
+{
+    if (!valid_slot(slot) || !s_lock || !name || !name[0]) return ESP_ERR_INVALID_ARG;
+    char clean[IMAGE_STORE_NAME_MAX + 1] = {0};
+    sanitize_name(clean, name);
+    if (!clean[0]) return ESP_ERR_INVALID_ARG;
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    store_header_t header;
+    esp_err_t err = read_header_locked(slot, &header);
+    if (err == ESP_OK) {
+        char key[8];
+        image_name_key(slot, key);
+        nvs_handle_t nvs;
+        err = nvs_open(STORE_NVS_NS, NVS_READWRITE, &nvs);
+        if (err == ESP_OK) {
+            err = nvs_set_str(nvs, key, clean);
+            if (err == ESP_OK) err = nvs_commit(nvs);
+            nvs_close(nvs);
+        }
+    }
+    xSemaphoreGive(s_lock);
     return err;
 }
 
