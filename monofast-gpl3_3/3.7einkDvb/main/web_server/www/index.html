@@ -645,11 +645,12 @@
       <div v-if="libraryImages.length" class="library-list">
         <div v-for="item in libraryImages" :key="item.slot" class="library-item">
           <div class="library-name">
-            <strong>{{ item.name }}</strong>
+            <strong :title="item.name">{{ item.name }}</strong>
             <small>{{ item.selected ? '当前显示' : '已保存' }} · 槽位 {{ item.slot + 1 }}</small>
           </div>
           <div class="library-actions">
             <button class="push" type="button" :disabled="busy || libraryBusy" @click="showLibraryImage(item.slot)">显示</button>
+            <button class="ghost-btn" type="button" :disabled="busy || libraryBusy" @click="renameLibraryImage(item)">重命名</button>
             <button class="ghost-btn" type="button" :disabled="busy || libraryBusy" @click="deleteLibraryImage(item.slot)">删除</button>
           </div>
         </div>
@@ -1419,6 +1420,32 @@
           }
         };
 
+        const renameLibraryImage = async item => {
+          if (busy.value || libraryBusy.value || !item) return;
+          const nextName = window.prompt('修改设备图片名称', item.name || '');
+          if (nextName === null) return;
+          const name = nextName.trim();
+          if (!name) {
+            libraryStatusClass.value = 'err';
+            libraryStatus.value = '文件名不能为空';
+            return;
+          }
+          if (name === item.name) return;
+          busy.value = true;
+          libraryStatusClass.value = '';
+          try {
+            await Pipeline.renameImage(item.slot, name);
+            await refreshLibrary();
+            libraryStatusClass.value = 'ok';
+            libraryStatus.value = '图片名称已修改';
+          } catch (e) {
+            libraryStatusClass.value = 'err';
+            libraryStatus.value = '重命名失败：' + (e.message || e);
+          } finally {
+            busy.value = false;
+          }
+        };
+
         const deleteLibraryImage = async slot => {
           if (busy.value || !window.confirm('确定删除这张设备图片？')) return;
           busy.value = true;
@@ -1676,7 +1703,7 @@
           wifiMode, wifiSsid, wifiUrl, wifiList, selectedSsid, wifiPass, wifiBusy, wifiStatus, wifiStatusClass,
           libraryImages, libraryBusy, libraryStatus, libraryStatusClass, imageCount,
           chargeCapacity, chargeDirty, chargeReady, chargeDetail, gaugeDetail, chargePower, chargeBusy, chargeStatus, chargeStatusClass, chargeLevels,
-          switchTab, onFileChange, onDrop, push, saveToLibrary, refreshLibrary, showLibraryImage, deleteLibraryImage,
+          switchTab, onFileChange, onDrop, push, saveToLibrary, refreshLibrary, showLibraryImage, renameLibraryImage, deleteLibraryImage,
           setQuant, setDitherQuality, setRenderStyle,
           lastPanelFrame, regionUpdate, forceRefresh, updateRect, canRegionUpdate, setRegionUpdate,
           onCropChange, onAdjustChange, resetCrop, resetAdjust, rotateImage, imageRotation,
