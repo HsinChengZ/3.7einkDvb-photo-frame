@@ -35,6 +35,7 @@ esp_err_t image_store_finish(image_store_writer_t *writer, uint32_t expected_che
 void image_store_abort(image_store_writer_t *writer);
 esp_err_t image_store_read(unsigned slot, size_t offset, void *data, size_t length);
 esp_err_t image_store_delete(unsigned slot);
+esp_err_t image_store_rename(unsigned slot, const char *name);
 esp_err_t image_store_set_selected(unsigned slot);
 int image_store_get_selected(void);
 
