@@ -229,6 +229,18 @@ static void menu_name_short(const char *src, char *dst, size_t capacity)
     dst[used] = 0;
 }
 
+
+static void draw_menu_triangle(uint8_t *col, int x, int center_x, int center_y, int size)
+{
+    const int left = center_x - size / 2;
+    const int right = center_x + size / 2;
+    if (x < left || x > right) return;
+    const int half_height = right - x;
+    for (int y = center_y - half_height; y <= center_y + half_height; ++y) {
+        if (y >= 0 && y < ui_height) col[y] = SCREEN_COLOR_BLACK;
+    }
+}
+
 static void draw_menu_column(uint8_t *col, int x)
 {
     memset(col, SCREEN_COLOR_WHITE, SCREEN_HEIGHT);
@@ -243,6 +255,10 @@ static void draw_menu_column(uint8_t *col, int x)
                 /* Static library list: selection moves silently in firmware RAM. */
                 snprintf(line, sizeof(line), "  %u. %s", (unsigned)(i + 1), short_name);
                 draw_mixed_text_row(col, x, 190 + (int)i * 66, line, 2);
+                if (i == s_menu_selected) {
+                    const int text_left = (ui_width - mixed_text_width(line, 2)) / 2;
+                    draw_menu_triangle(col, x, text_left - 10, 206 + (int)i * 66, 12);
+                }
             }
         }
         draw_mixed_text_row(col, x, 642, "单击下一张，长按上一张，双击确认", 1);
@@ -255,6 +271,13 @@ static void draw_menu_column(uint8_t *col, int x)
         }
         draw_mixed_text_row(col, x, 432, "确认", 3);
         draw_mixed_text_row(col, x, 510, "取消", 3);
+        const confirm_left = (ui_width - mixed_text_width("确认", 3)) / 2;
+        const cancel_left = (ui_width - mixed_text_width("取消", 3)) / 2;
+        if (s_menu_yes) {
+            draw_menu_triangle(col, x, confirm_left - 10, 456, 14);
+        } else {
+            draw_menu_triangle(col, x, cancel_left - 10, 534, 14);
+        }
         draw_mixed_text_row(col, x, 642, "默认确认，单击切换，双击执行", 1);
     }
 }
@@ -310,6 +333,37 @@ static uint8_t qr_pair_byte(qr_stream_t *s, size_t pixel_index)
     screen_rotation_source_xy(ui_rotation, SCREEN_WIDTH-1-x, y0+1, &xr, &yr);
     if(xr!=s->last_x){paint_column(s,xr);s->last_x=xr;}
     return (uint8_t)((hi<<4)|s->col[yr]);
+}
+
+
+/* MonoFast source order is 480 rows x 720 pixels. The UI coordinate system is
+ * 480x720; x is the outer row and y is the inner pixel, matching panel RAM. */
+static esp_err_t qr_mono_read_cb(void *context, uint8_t *buffer,
+                                 size_t capacity, size_t *received)
+{
+    qr_stream_t *s = context;
+    if (!s || !buffer || !received) return ESP_ERR_INVALID_ARG;
+    const size_t remaining = SCREEN_MONO_FRAME_BYTES - s->sent;
+    const size_t count = remaining < capacity ? remaining : capacity;
+    for (size_t i = 0; i < count; ++i) {
+        uint8_t packed = 0;
+        for (int bit = 0; bit < 8; ++bit) {
+            const size_t pixel = (s->sent + i) * 8U + (size_t)bit;
+            const int x = (int)(pixel / SCREEN_HEIGHT);
+            const int y = (int)(pixel % SCREEN_HEIGHT);
+            int xr, yr;
+            screen_rotation_source_xy(ui_rotation, SCREEN_WIDTH - 1 - x, y, &xr, &yr);
+            if (xr != s->last_x) {
+                paint_column(s, xr);
+                s->last_x = xr;
+            }
+            if (s->col[yr] == SCREEN_COLOR_BLACK) packed |= (uint8_t)(0x80U >> bit);
+        }
+        buffer[i] = packed;
+    }
+    s->sent += count;
+    *received = count;
+    return ESP_OK;
 }
 
 static esp_err_t qr_read_cb(void *context, uint8_t *buffer, size_t capacity, size_t *received)
@@ -423,5 +477,5 @@ esp_err_t screen_ui_show_image_menu(const char *const *names, size_t count,
     s_stream.title = NULL;
     s_stream.url = NULL;
     s_stream.sent = 0;
-    return screen_driver_show_stream(qr_read_cb, &s_stream);
+    return screen_driver_show_mono_stream(qr_mono_read_cb, &s_stream);
 }

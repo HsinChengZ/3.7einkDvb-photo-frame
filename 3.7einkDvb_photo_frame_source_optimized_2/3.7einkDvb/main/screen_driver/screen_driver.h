@@ -10,6 +10,7 @@
 #define SCREEN_WIDTH            480
 #define SCREEN_HEIGHT           720
 #define SCREEN_FRAME_BYTES      (SCREEN_WIDTH * SCREEN_HEIGHT / 2)
+#define SCREEN_MONO_FRAME_BYTES  (SCREEN_WIDTH * SCREEN_HEIGHT / 8)
 
 typedef enum {
     SCREEN_COLOR_BLACK  = 0x0,
@@ -33,6 +34,8 @@ esp_err_t screen_driver_fill(screen_color_t color);
 /* 推送与面板同格式的帧：列优先，每字节 2 个纵向像素（高半字节=偶 y） */
 esp_err_t screen_driver_show_frame(const uint8_t *frame, size_t len);
 esp_err_t screen_driver_show_stream(screen_frame_read_cb_t read_cb, void *context);
+/* Experimental full-screen 1bpp MonoFast path; bitmap is MSB-first, 1=black. */
+esp_err_t screen_driver_show_mono_stream(screen_frame_read_cb_t read_cb, void *context);
 esp_err_t screen_driver_show_stream_ex(screen_frame_read_cb_t read_cb, void *context,
                                        screen_before_refresh_cb_t before_refresh, void *refresh_ctx);
 /* head：已经从 HTTP 收下的前缀，先写再继续 read_cb，避免上电时把 TCP 饿死 */
