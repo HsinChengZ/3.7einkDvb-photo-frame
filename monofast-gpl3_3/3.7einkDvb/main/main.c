@@ -265,16 +265,6 @@ static void menu_single_click(void)
     }
 }
 
-static void menu_long_press(void)
-{
-    if (s_menu.state == MENU_LIST && s_menu.count) {
-        /* Long-press browsing moves the selected index and redraws the mono marker. */
-        s_menu.selected = (s_menu.selected + s_menu.count - 1U) % s_menu.count;
-        ESP_LOGI(TAG, "image menu selection: %u/%u (MonoFast redraw)",
-                 (unsigned)(s_menu.selected + 1U), (unsigned)s_menu.count);
-        menu_draw();
-    }
-}
 
 static void menu_double_click(void)
 {
@@ -349,7 +339,7 @@ static void handle_boot_button(void)
         long_handled = true;
         click_pending = false;
         main_note_activity();
-        menu_long_press();
+        /* Long press is intentionally inert; it only suppresses click dispatch. */
     }
     if (click_pending && now_ms - last_click_ms > BOOT_DOUBLE_MS) {
         click_pending = false;
