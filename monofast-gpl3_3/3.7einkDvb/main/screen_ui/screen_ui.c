@@ -209,11 +209,11 @@ static void draw_mixed_text_row(uint8_t *col, int x, int y, const char *text, in
     }
 }
 
-static void menu_name_short(const char *src, char *dst, size_t capacity)
+static void menu_name_short(const char *src, char *dst, size_t capacity, size_t max_chars)
 {
     size_t used = 0, chars = 0;
     const unsigned char *p = (const unsigned char *)(src ? src : "");
-    while (*p && chars < 12) {
+    while (*p && chars < max_chars) {
         const unsigned char *start = p;
         (void)utf8_next(&p);
         size_t bytes = (size_t)(p - start);
@@ -229,6 +229,43 @@ static void menu_name_short(const char *src, char *dst, size_t capacity)
     dst[used] = 0;
 }
 
+
+static void draw_mixed_text_left_row(uint8_t *col, int x, int start_x,
+                                        int y, const char *text, int scale)
+{
+    if (!text || !*text || scale < 1) return;
+    int cursor = start_x;
+    const unsigned char *p = (const unsigned char *)text;
+    while (*p) {
+        uint32_t cp = utf8_next(&p);
+        const int gw = cp < 0x80 ? FONT_W : 16;
+        const int gh = cp < 0x80 ? FONT_H : 16;
+        if (x >= cursor && x < cursor + gw * scale) {
+            const int gx = (x - cursor) / scale;
+            for (int gy = 0; gy < gh; ++gy) {
+                bool on;
+                if (cp < 0x80) on = glyph_pixel((char)cp, gx, gy);
+                else {
+                    const int index = hanzi_index(cp);
+                    if (index >= 0) on = hanzi_pixel(index, gx, gy);
+                    else if (cp == 0xFF0C) {
+                        on = (gy == 10 && gx >= 8 && gx <= 10) ||
+                             (gy == 11 && gx >= 7 && gx <= 9) ||
+                             (gy == 12 && gx >= 6 && gx <= 8) ||
+                             (gy == 13 && gx >= 5 && gx <= 6);
+                    } else on = false;
+                }
+                if (!on) continue;
+                for (int sy = 0; sy < scale; ++sy) {
+                    const int yy = y + gy * scale + sy;
+                    if (yy >= 0 && yy < ui_height) col[yy] = SCREEN_COLOR_BLACK;
+                }
+            }
+            return;
+        }
+        cursor += (gw + 1) * scale;
+    }
+}
 
 static void draw_menu_triangle(uint8_t *col, int x, int center_x, int center_y, int size)
 {
@@ -250,23 +287,27 @@ static void draw_menu_column(uint8_t *col, int x)
             draw_mixed_text_row(col, x, 280, "图片库为空", 2);
         } else {
             for (size_t i = 0; i < s_menu_count; ++i) {
-                char short_name[52], line[68];
-                menu_name_short(s_menu_names[i], short_name, sizeof(short_name));
-                /* Static library list: selection moves silently in firmware RAM. */
+                char short_name[80], line[96];
+                menu_name_short(s_menu_names[i], short_name, sizeof(short_name), 22);
+                /* Smaller list text allows substantially longer names without clipping. */
                 snprintf(line, sizeof(line), "  %u. %s", (unsigned)(i + 1), short_name);
-                draw_mixed_text_row(col, x, 190 + (int)i * 66, line, 2);
+                draw_mixed_text_row(col, x, 190 + (int)i * 66, line, 1);
                 if (i == s_menu_selected) {
-                    const int text_left = (ui_width - mixed_text_width(line, 2)) / 2;
-                    draw_menu_triangle(col, x, text_left - 10, 206 + (int)i * 66, 12);
+                    const int text_left = (ui_width - mixed_text_width(line, 1)) / 2;
+                    draw_menu_triangle(col, x, text_left - 9, 198 + (int)i * 66, 12);
                 }
             }
         }
-        draw_mixed_text_row(col, x, 642, "单击下一张，长按上一张，双击确认", 1);
+        /* Bold side-button marker and left-aligned hint at the upper-left. */
+        if (x >= 16 && x <= 22) {
+            for (int y = 18; y <= 56; ++y) col[y] = SCREEN_COLOR_BLACK;
+        }
+        draw_mixed_text_left_row(col, x, 34, 29, "单击下一张，长按上一张，双击确认", 1);
     } else {
         char short_name[52];
         draw_mixed_text_row(col, x, 170, "确认显示", 3);
         if (s_menu_selected < s_menu_count) {
-            menu_name_short(s_menu_names[s_menu_selected], short_name, sizeof(short_name));
+            menu_name_short(s_menu_names[s_menu_selected], short_name, sizeof(short_name), 13);
             draw_mixed_text_row(col, x, 292, short_name, 2);
         }
         draw_mixed_text_row(col, x, 432, "确认", 3);
