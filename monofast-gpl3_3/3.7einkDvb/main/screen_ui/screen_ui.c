@@ -209,6 +209,49 @@ static void draw_mixed_text_row(uint8_t *col, int x, int y, const char *text, in
     }
 }
 
+static void draw_mixed_text_row_color(uint8_t *col, int x, int y, const char *text, int scale, uint8_t color)
+{
+    if (!text || !*text || scale < 1) return;
+    int total = mixed_text_width(text, scale);
+    int cursor = (ui_width - total) / 2;
+    const unsigned char *p = (const unsigned char *)text;
+    while (*p) {
+        uint32_t cp = utf8_next(&p);
+        const int gw = cp < 0x80 ? FONT_W : 16;
+        const int gh = cp < 0x80 ? FONT_H : 16;
+        if (x >= cursor && x < cursor + gw * scale) {
+            int gx = (x - cursor) / scale;
+            for (int gy = 0; gy < gh; ++gy) {
+                bool on;
+                if (cp < 0x80) {
+                    on = glyph_pixel((char)cp, gx, gy);
+                } else {
+                    const int index = hanzi_index(cp);
+                    if (index >= 0) {
+                        on = hanzi_pixel(index, gx, gy);
+                    } else if (cp == 0xFF0C) {
+                        /* GB2312 glyph table omits this full-width comma. */
+                        on = (gy == 10 && gx >= 8 && gx <= 10) ||
+                             (gy == 11 && gx >= 7 && gx <= 9) ||
+                             (gy == 12 && gx >= 6 && gx <= 8) ||
+                             (gy == 13 && gx >= 5 && gx <= 6);
+                    } else {
+                        on = false;
+                    }
+                }
+                if (!on) continue;
+                for (int sy = 0; sy < scale; ++sy) {
+                    int yy = y + gy * scale + sy;
+                    if (yy >= 0 && yy < ui_height) col[yy] = color;
+                }
+            }
+            return;
+        }
+        cursor += (gw + 1) * scale;
+    }
+}
+
+
 static void menu_name_short(const char *src, char *dst, size_t capacity, size_t max_chars)
 {
     size_t used = 0, chars = 0;
@@ -278,51 +321,80 @@ static void draw_menu_triangle(uint8_t *col, int x, int center_x, int center_y, 
     }
 }
 
+static void draw_menu_triangle_color(uint8_t *col, int x, int center_x, int center_y, int size, uint8_t color)
+{
+    const int left = center_x - size / 2;
+    const int right = center_x + size / 2;
+    if (x < left || x > right) return;
+    const int half_height = right - x;
+    for (int y = center_y - half_height; y <= center_y + half_height; ++y) {
+        if (y >= 0 && y < ui_height) col[y] = color;
+    }
+}
+
 static void draw_menu_column(uint8_t *col, int x)
 {
     memset(col, SCREEN_COLOR_WHITE, SCREEN_HEIGHT);
-    if (!s_menu_confirm) {
-        draw_mixed_text_row(col, x, 68, "设备图片库", 2);
-        if (s_menu_count == 0) {
-            draw_mixed_text_row(col, x, 280, "图片库为空", 2);
-        } else {
-            for (size_t i = 0; i < s_menu_count; ++i) {
-                char short_name[80], line[96];
-                menu_name_short(s_menu_names[i], short_name, sizeof(short_name), 22);
-                snprintf(line, sizeof(line), "  %u. %s", (unsigned)(i + 1), short_name);
-                /* Keep the original large type for short names; shrink only when needed. */
-                const int text_scale = mixed_text_width(line, 2) <= ui_width - 48 ? 2 : 1;
-                draw_mixed_text_row(col, x, 190 + (int)i * 66, line, text_scale);
-                if (i == s_menu_selected) {
-                    const int text_left = (ui_width - mixed_text_width(line, text_scale)) / 2;
-                    const int arrow_y = 190 + (text_scale == 2 ? 13 : 5) + (int)i * 66;
-                    draw_menu_triangle(col, x, text_left - 9, arrow_y, 12);
-                }
+
+    /* Always paint the library first. Confirmation is a modal overlay on top. */
+    draw_mixed_text_row(col, x, 68, "设备图片库", 2);
+    if (s_menu_count == 0) {
+        draw_mixed_text_row(col, x, 280, "图片库为空", 2);
+    } else {
+        for (size_t i = 0; i < s_menu_count; ++i) {
+            char short_name[80], line[96];
+            menu_name_short(s_menu_names[i], short_name, sizeof(short_name), 20);
+            snprintf(line, sizeof(line), "%u. %s", (unsigned)(i + 1), short_name);
+            const int text_scale = mixed_text_width(line, 2) <= ui_width - 72 ? 2 : 1;
+            const int list_left = 58;
+            draw_mixed_text_left_row(col, x, list_left, 190 + (int)i * 66, line, text_scale);
+            if (i == s_menu_selected) {
+                const int arrow_y = 190 + (text_scale == 2 ? 13 : 5) + (int)i * 66;
+                draw_menu_triangle(col, x, list_left - 13, arrow_y, 12);
             }
         }
-        /* Bold side-button marker and left-aligned hint at the upper-left. */
-        if (x >= 16 && x <= 22) {
-            for (int y = 18; y <= 56; ++y) col[y] = SCREEN_COLOR_BLACK;
-        }
-        draw_mixed_text_left_row(col, x, 34, 29, "单击下一张，长按上一张，双击确认", 1);
-    } else {
-        char short_name[52];
-        draw_mixed_text_row(col, x, 170, "确认显示", 3);
-        if (s_menu_selected < s_menu_count) {
-            menu_name_short(s_menu_names[s_menu_selected], short_name, sizeof(short_name), 13);
-            draw_mixed_text_row(col, x, 292, short_name, 2);
-        }
-        draw_mixed_text_row(col, x, 432, "确认", 3);
-        draw_mixed_text_row(col, x, 510, "取消", 3);
-        const int confirm_left = (ui_width - mixed_text_width("确认", 3)) / 2;
-        const int cancel_left = (ui_width - mixed_text_width("取消", 3)) / 2;
-        if (s_menu_yes) {
-            draw_menu_triangle(col, x, confirm_left - 10, 456, 14);
-        } else {
-            draw_menu_triangle(col, x, cancel_left - 10, 534, 14);
-        }
-        draw_mixed_text_row(col, x, 642, "默认确认，单击切换，双击执行", 1);
     }
+
+    /* Side-button marker and concise operation hint, left aligned. */
+    if (x >= 16 && x <= 22) {
+        for (int y = 18; y <= 56; ++y) col[y] = SCREEN_COLOR_BLACK;
+    }
+    draw_mixed_text_left_row(col, x, 34, 29, "单击切换，双击执行", 1);
+
+    if (!s_menu_confirm) return;
+
+    /* Black modal panel; the library remains visible around it. */
+    const int panel_left = 48;
+    const int panel_right = ui_width - 48;
+    const int panel_top = 210;
+    const int panel_bottom = 535;
+    if (x >= panel_left && x <= panel_right) {
+        for (int y = panel_top; y <= panel_bottom; ++y) col[y] = SCREEN_COLOR_BLACK;
+        if (x == panel_left || x == panel_right) {
+            for (int y = panel_top; y <= panel_bottom; ++y) col[y] = SCREEN_COLOR_WHITE;
+        }
+    }
+    if (x >= panel_left + 1 && x <= panel_right - 1) {
+        col[panel_top] = SCREEN_COLOR_WHITE;
+        col[panel_bottom] = SCREEN_COLOR_WHITE;
+    }
+
+    draw_mixed_text_row_color(col, x, 244, "确认显示", 2, SCREEN_COLOR_WHITE);
+    if (s_menu_selected < s_menu_count) {
+        char short_name[52];
+        menu_name_short(s_menu_names[s_menu_selected], short_name, sizeof(short_name), 13);
+        draw_mixed_text_row_color(col, x, 320, short_name, 1, SCREEN_COLOR_WHITE);
+    }
+    draw_mixed_text_row_color(col, x, 385, "确认", 2, SCREEN_COLOR_WHITE);
+    draw_mixed_text_row_color(col, x, 455, "取消", 2, SCREEN_COLOR_WHITE);
+    const int confirm_left = (ui_width - mixed_text_width("确认", 2)) / 2;
+    const int cancel_left = (ui_width - mixed_text_width("取消", 2)) / 2;
+    if (s_menu_yes) {
+        draw_menu_triangle_color(col, x, confirm_left - 12, 405, 14, SCREEN_COLOR_WHITE);
+    } else {
+        draw_menu_triangle_color(col, x, cancel_left - 12, 475, 14, SCREEN_COLOR_WHITE);
+    }
+    draw_mixed_text_row_color(col, x, 500, "单击切换，双击执行", 1, SCREEN_COLOR_WHITE);
 }
 
 static uint8_t pixel_at(const qr_stream_t *s, int x, int y)
