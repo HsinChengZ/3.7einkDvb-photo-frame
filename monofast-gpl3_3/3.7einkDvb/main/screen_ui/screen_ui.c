@@ -289,12 +289,14 @@ static void draw_menu_column(uint8_t *col, int x)
             for (size_t i = 0; i < s_menu_count; ++i) {
                 char short_name[80], line[96];
                 menu_name_short(s_menu_names[i], short_name, sizeof(short_name), 22);
-                /* Smaller list text allows substantially longer names without clipping. */
                 snprintf(line, sizeof(line), "  %u. %s", (unsigned)(i + 1), short_name);
-                draw_mixed_text_row(col, x, 190 + (int)i * 66, line, 1);
+                /* Keep the original large type for short names; shrink only when needed. */
+                const int text_scale = mixed_text_width(line, 2) <= ui_width - 48 ? 2 : 1;
+                draw_mixed_text_row(col, x, 190 + (int)i * 66, line, text_scale);
                 if (i == s_menu_selected) {
-                    const int text_left = (ui_width - mixed_text_width(line, 1)) / 2;
-                    draw_menu_triangle(col, x, text_left - 9, 198 + (int)i * 66, 12);
+                    const int text_left = (ui_width - mixed_text_width(line, text_scale)) / 2;
+                    const int arrow_y = 190 + (text_scale == 2 ? 16 : 8) + (int)i * 66;
+                    draw_menu_triangle(col, x, text_left - 9, arrow_y, 12);
                 }
             }
         }
