@@ -295,7 +295,7 @@ static void draw_menu_column(uint8_t *col, int x)
                 draw_mixed_text_row(col, x, 190 + (int)i * 66, line, text_scale);
                 if (i == s_menu_selected) {
                     const int text_left = (ui_width - mixed_text_width(line, text_scale)) / 2;
-                    const int arrow_y = 190 + (text_scale == 2 ? 16 : 8) + (int)i * 66;
+                    const int arrow_y = 190 + (text_scale == 2 ? 13 : 5) + (int)i * 66;
                     draw_menu_triangle(col, x, text_left - 9, arrow_y, 12);
                 }
             }
