@@ -762,6 +762,53 @@ static esp_err_t image_delete_handler(httpd_req_t *req)
     return send_json(req, "{\"ok\":true}");
 }
 
+static esp_err_t image_rename_handler(httpd_req_t *req)
+{
+    if (main_display_busy() || image_store_busy()) {
+        httpd_resp_set_status(req, "409 Conflict");
+        return send_json(req, "{\"ok\":false,\"error\":\"display or flash operation busy\"}");
+    }
+    char body[256];
+    if (req->content_len == 0 || req->content_len >= sizeof(body)) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid rename request size");
+        return ESP_FAIL;
+    }
+    size_t used = 0;
+    while (used < req->content_len) {
+        int n = httpd_req_recv(req, body + used, req->content_len - used);
+        if (n <= 0) {
+            httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "incomplete rename request");
+            return ESP_FAIL;
+        }
+        used += (size_t)n;
+    }
+    body[used] = 0;
+    cJSON *root = cJSON_ParseWithOpts(body, NULL, true);
+    const cJSON *slot_json = cJSON_GetObjectItemCaseSensitive(root, "slot");
+    const cJSON *name_json = cJSON_GetObjectItemCaseSensitive(root, "name");
+    const bool valid = cJSON_IsObject(root) && cJSON_IsNumber(slot_json) &&
+        slot_json->valuedouble >= 0 && slot_json->valuedouble < IMAGE_STORE_MAX_IMAGES &&
+        slot_json->valuedouble == (double)(unsigned)slot_json->valuedouble &&
+        cJSON_IsString(name_json) && name_json->valuestring[0] &&
+        strlen(name_json->valuestring) <= IMAGE_STORE_NAME_MAX;
+    const unsigned slot = valid ? (unsigned)slot_json->valuedouble : 0;
+    char name[IMAGE_STORE_NAME_MAX + 1] = {0};
+    if (valid) snprintf(name, sizeof(name), "%s", name_json->valuestring);
+    cJSON_Delete(root);
+    if (!valid) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid slot or image name");
+        return ESP_FAIL;
+    }
+    esp_err_t err = image_store_rename(slot, name);
+    if (err != ESP_OK) {
+        httpd_resp_send_err(req, err == ESP_ERR_NOT_FOUND ? HTTPD_404_NOT_FOUND :
+                            HTTPD_500_INTERNAL_SERVER_ERROR, esp_err_to_name(err));
+        return ESP_FAIL;
+    }
+    mark_user_activity();
+    return send_json(req, "{\"ok\":true}");
+}
+
 static esp_err_t image_select_handler(httpd_req_t *req)
 {
     char body[64];
@@ -868,6 +915,7 @@ esp_err_t web_server_start(void)
         { .uri = "/api/images", .method = HTTP_GET, .handler = images_get_handler },
         { .uri = "/api/images", .method = HTTP_POST, .handler = images_post_handler },
         { .uri = "/api/images", .method = HTTP_DELETE, .handler = image_delete_handler },
+        { .uri = "/api/images/rename", .method = HTTP_POST, .handler = image_rename_handler },
         { .uri = "/api/images/select", .method = HTTP_POST, .handler = image_select_handler },
         { .uri = "/api/job", .method = HTTP_GET, .handler = job_get_handler },
         { .uri = "/api/panel", .method = HTTP_GET, .handler = panel_get_handler },
