@@ -271,8 +271,8 @@ static void draw_menu_column(uint8_t *col, int x)
         }
         draw_mixed_text_row(col, x, 432, "确认", 3);
         draw_mixed_text_row(col, x, 510, "取消", 3);
-        const confirm_left = (ui_width - mixed_text_width("确认", 3)) / 2;
-        const cancel_left = (ui_width - mixed_text_width("取消", 3)) / 2;
+        const int confirm_left = (ui_width - mixed_text_width("确认", 3)) / 2;
+        const int cancel_left = (ui_width - mixed_text_width("取消", 3)) / 2;
         if (s_menu_yes) {
             draw_menu_triangle(col, x, confirm_left - 10, 456, 14);
         } else {

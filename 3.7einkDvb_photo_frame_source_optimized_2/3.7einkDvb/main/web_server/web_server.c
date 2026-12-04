@@ -484,7 +484,7 @@ static void frame_job_task(void *arg)
             err = image_store_get_info(rx.image_slot, &info);
             if (err == ESP_OK && !buffer) err = ESP_ERR_NO_MEM;
             if (err == ESP_OK) err = screen_driver_upload(0, buffer, FRAME_CHUNK_BYTES,
-                read_stored_image, &stream, upload_progress, &rx);
+                read_stored_image, &stream, upload_progress, &report);
             free(buffer);
             if (err == ESP_OK && report.frame_fnv != info.checksum) err = ESP_ERR_INVALID_CRC;
             if (err == ESP_OK) err = image_store_set_selected(rx.image_slot);
